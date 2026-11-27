@@ -1,0 +1,21 @@
+{
+  "error.400.integrations_auth_failed": "{service} не принял сохранённые учётные данные. Проверьте их или создайте новые",
+  "error.400.integrations_invalid": "Некорректный запрос",
+  "error.400.integrations_invalid_field": "Проверьте значение поля {field}",
+  "error.400.integrations_rejected": "{service} отклонил запрос: {detail}",
+  "error.400.integrations_remote_config": "С этими настройками {service} недоступен",
+  "error.400.integrations_remote_forbidden": "У аккаунта {service} нет прав на это действие",
+  "error.400.integrations_secret_required": "Введите {field} заново. Это нужно для нового подключения и при смене аккаунта или адреса",
+  "error.400.integrations_unknown_provider": "Эта интеграция не установлена",
+  "error.403.integrations_forbidden": "У вас нет прав на это действие с подключением",
+  "error.404.integrations_connection_not_found": "Подключение не найдено",
+  "error.404.integrations_remote_not_found": "{service} не нашёл этот объект, или у аккаунта нет к нему доступа",
+  "error.409.integrations_connection_limit": "Достигнуто максимальное число подключений",
+  "error.409.integrations_name_taken": "Подключение с таким названием уже есть",
+  "error.409.integrations_secret_unreadable": "Сохранённые учётные данные больше не читаются. Введите их заново",
+  "error.429.integrations_rate_limited": "{service} ограничивает частоту запросов. Повторите позже",
+  "error.502.integrations_unavailable": "{service} не отвечает. Повторите позже",
+  "error.502.integrations_unknown_outcome": "{service} не подтвердил результат. Проверьте там, прежде чем повторять",
+  "error.503.integrations_access_unavailable": "Не удалось проверить ваши права. Повторите чуть позже",
+  "error.503.integrations_not_configured": "Интеграции на этом сервере не настроены"
+}

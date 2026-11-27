@@ -1,0 +1,21 @@
+{
+  "error.400.integrations_auth_failed": "{service} no aceptó las credenciales guardadas. Compruébalas o crea unas nuevas",
+  "error.400.integrations_invalid": "La solicitud no es válida",
+  "error.400.integrations_invalid_field": "Revisa el valor del campo {field}",
+  "error.400.integrations_rejected": "{service} rechazó la solicitud: {detail}",
+  "error.400.integrations_remote_config": "No se puede acceder a {service} con estos ajustes",
+  "error.400.integrations_remote_forbidden": "La cuenta de {service} no tiene permiso para esta acción",
+  "error.400.integrations_secret_required": "Vuelve a introducir {field}. Es obligatorio en una conexión nueva y al cambiar la cuenta o la dirección",
+  "error.400.integrations_unknown_provider": "Esta integración no está instalada",
+  "error.403.integrations_forbidden": "No tienes permiso para hacer esto con la conexión",
+  "error.404.integrations_connection_not_found": "No se encontró la conexión",
+  "error.404.integrations_remote_not_found": "{service} no encontró este elemento, o la cuenta no puede verlo",
+  "error.409.integrations_connection_limit": "Se alcanzó el número máximo de conexiones",
+  "error.409.integrations_name_taken": "Ya existe una conexión con ese nombre",
+  "error.409.integrations_secret_unreadable": "Las credenciales guardadas ya no se pueden leer. Vuelve a introducirlas",
+  "error.429.integrations_rate_limited": "{service} está limitando las solicitudes. Inténtalo más tarde",
+  "error.502.integrations_unavailable": "{service} no responde. Inténtalo más tarde",
+  "error.502.integrations_unknown_outcome": "{service} no confirmó el resultado. Compruébalo allí antes de volver a intentarlo",
+  "error.503.integrations_access_unavailable": "No pudimos comprobar tus permisos. Inténtalo de nuevo en un momento",
+  "error.503.integrations_not_configured": "Las integraciones no están configuradas en este servidor"
+}
