@@ -12,6 +12,7 @@ from . import services
 from .errors import HANDLED_ERRORS, error_response
 from .presenters import get_connection_presenter, present_available, present_provider
 from .stpl_integrations_providers import all_providers, get_provider
+from .stpl_integrations_throttle import IntegrationsThrottle
 from .serializers import (
     AvailableConnectionSerializer,
     ConnectionCreateSerializer,
@@ -47,6 +48,14 @@ class IntegrationAPIView(StapelAPIView):
 
     permission_classes = [HasWorkspaceMandateIfScoped]
     provider_slug = ""
+    #: Set on a view whose GET reaches a third party.
+    throttle_reads = False
+
+    def get_throttles(self):
+        throttles = list(super().get_throttles())
+        if self.throttle_reads or self.request.method not in ("GET", "HEAD", "OPTIONS"):
+            throttles.append(IntegrationsThrottle())
+        return throttles
 
     def many(self, items):
         return StapelResponse(self.get_response_serializer_class()(items, many=True).data)

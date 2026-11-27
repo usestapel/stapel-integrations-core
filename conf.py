@@ -36,6 +36,13 @@ DEFAULTS = {
     "INTEGRATIONS_MAX_RETRIES": 2,
     "INTEGRATIONS_MAX_RETRY_AFTER_SECONDS": 30,
     "INTEGRATIONS_MAX_RESPONSE_BYTES": 10 * 1024 * 1024,
+    # No retry starts after this long.
+    "INTEGRATIONS_DEADLINE_SECONDS": 60,
+
+    # ── Abuse ────────────────────────────────────────────────────────
+    # Per user, for every request that writes or reaches a third party.
+    # Empty disables it.
+    "INTEGRATIONS_THROTTLE_RATE": "60/min",
     "INTEGRATIONS_TRANSPORT": "stapel_integrations_core.stpl_integrations_net.SafeHttpsTransport",
 }
 

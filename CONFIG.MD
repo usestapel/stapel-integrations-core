@@ -16,3 +16,5 @@ Keys live in `STAPEL_INTEGRATIONS_CORE`. Resolution: dict → flat Django settin
 | `INTEGRATIONS_MAX_RETRY_AFTER_SECONDS` | `30` | Longest honoured wait. |
 | `INTEGRATIONS_MAX_RESPONSE_BYTES` | `10485760` | Response cap. |
 | `INTEGRATIONS_TRANSPORT` | `…SafeHttpsTransport` | For an egress proxy or tests. Not read from the environment. |
+| `INTEGRATIONS_DEADLINE_SECONDS` | `60` | No retry starts after this long. One attempt is also cut at three times the timeout. |
+| `INTEGRATIONS_THROTTLE_RATE` | `"60/min"` | Per user, for writes and calls to third parties. Empty disables. |

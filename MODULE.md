@@ -24,6 +24,9 @@ Manage: owner. Choose who may use: owner, admin. Use: the connection's `use_leve
 - Changing a field marked `rebinds` requires every secret again.
 - GDPR: erasing a user deletes the connections whose secrets they entered. `user.merged` re-parents.
 
+- A label that reads as an address of another site is shown as the real one. For text you do not trust, `escape()` it first so it cannot make links of its own.
+- Host duties: turn on CSRF protection for cookie authentication (`STAPEL_JWT_COOKIE_CSRF`). Name resolution is bounded only by the system resolver.
+
 ## Seams
 `INTEGRATIONS_ACCESS_POLICY`, `INTEGRATIONS_TRANSPORT`, the provider registry, `STAPEL_INTEGRATIONS_CORE_CONNECTION_PRESENTER`.
 

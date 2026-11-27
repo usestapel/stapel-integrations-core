@@ -14,20 +14,24 @@ def handle_user_deleted(event):
 
 
 @on_action("user.merged")
+@transaction.atomic
 def handle_user_merged(event):
     """Move a merged-away account's connections to the surviving one."""
     from .models import SCOPE_USER, IntegrationConnection
+    from .stpl_integrations_access import canonical_scope
 
     payload = event.payload or {}
     old, new = payload.get("from_user_id"), payload.get("into_user_id")
     if not old or not new:
         return
+    old, new = canonical_scope(SCOPE_USER, old)[1], canonical_scope(SCOPE_USER, new)[1]
     IntegrationConnection.objects.filter(created_by=old).update(created_by=new)
-    for row in IntegrationConnection.objects.filter(scope_type=SCOPE_USER, scope_id=str(old)):
-        row.scope_id = str(new)
+    for row in IntegrationConnection.objects.filter(scope_type=SCOPE_USER, scope_id=old):
+        row.scope_id = new
         try:
             with transaction.atomic():
                 row.save(update_fields=["scope_id"])
         except IntegrityError:
-            row.name = f"{row.name[:100]} ({str(old)[:8]})"
+            # The row's own id: unique however often names collide.
+            row.name = f"{row.name[:80]} ({row.id.hex})"
             row.save(update_fields=["scope_id", "name"])

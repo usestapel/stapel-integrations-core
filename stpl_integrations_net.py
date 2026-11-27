@@ -22,8 +22,10 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import json as jsonlib
+import re
 import socket
 import ssl
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -34,6 +36,7 @@ from stapel_core.net.safe_fetch import ip_is_forbidden
 
 _SAFE_METHODS = frozenset({"GET", "HEAD"})
 _DETAIL_LIMIT = 500
+_HOSTNAME = re.compile(r"^(?=.{1,253}$)[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})*$")
 
 
 # ── errors ───────────────────────────────────────────────────────────
@@ -122,7 +125,14 @@ class TransportFailure(Exception):
 
 
 class SafeHttpsTransport:
-    """One https request to a validated public address. No redirects."""
+    """One https request to a validated public address. No redirects.
+
+    A socket timeout only bounds the silence between bytes, so a watchdog
+    also closes the connection after ``DEADLINE_FACTOR * timeout`` in total.
+    Name resolution is bounded by the system resolver only.
+    """
+
+    DEADLINE_FACTOR = 3
 
     def send(self, method: str, host: str, target: str, headers: Mapping[str, str],
              body: Optional[bytes], *, timeout: float, max_response_bytes: int) -> RawResponse:
@@ -138,10 +148,25 @@ class SafeHttpsTransport:
             raise TransportFailure(f"cannot connect: {type(exc).__name__}", sent=False) from exc
         connection = http.client.HTTPSConnection(host, 443, timeout=timeout)
         connection.sock = sock
+        expired = threading.Event()
+
+        def expire() -> None:
+            expired.set()
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+        watchdog = threading.Timer(timeout * self.DEADLINE_FACTOR, expire)
+        watchdog.daemon = True
+        watchdog.start()
         try:
             connection.request(method, target, body=body, headers=dict(headers))
             response = connection.getresponse()
             payload = response.read(max_response_bytes + 1)
+            if expired.is_set():
+                # A cut-off body can look complete.
+                raise TransportFailure("the request took too long", sent=True)
             if len(payload) > max_response_bytes:
                 raise TransportFailure("the response is larger than allowed", sent=True)
             return RawResponse(
@@ -153,12 +178,13 @@ class SafeHttpsTransport:
             # The type only: an exception's text can quote the request line.
             raise TransportFailure(f"request failed: {type(exc).__name__}", sent=True) from exc
         finally:
+            watchdog.cancel()
             connection.close()
 
     def _resolve(self, host: str) -> str:
         try:
             infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
-        except socket.gaierror as exc:
+        except (socket.gaierror, UnicodeError) as exc:
             raise TransportFailure(f"cannot resolve {host}", sent=False) from exc
         addresses = [ipaddress.ip_address(info[4][0]) for info in infos]
         if not addresses:
@@ -203,7 +229,7 @@ def parse_https_url(url: str, allowed_hosts):
         raise ConfigError("the URL must not carry credentials")
     if port not in (None, 443):
         raise ConfigError("the URL must use the default https port")
-    if not host or not host_allowed(host, allowed_hosts):
+    if not _HOSTNAME.match(host) or not host_allowed(host, allowed_hosts):
         raise ConfigError("this host is not allowed for this integration")
     return parts
 
@@ -370,6 +396,12 @@ class ApiClient:
         all_headers.update(headers or {})
 
         attempt = 0
+        give_up = time.monotonic() + float(setting("INTEGRATIONS_DEADLINE_SECONDS", 60))
+
+        def may_retry(delay: float) -> bool:
+            return (read_only and attempt < self.max_retries
+                    and time.monotonic() + delay < give_up)
+
         while True:
             try:
                 response = self.transport.send(
@@ -378,7 +410,7 @@ class ApiClient:
                     max_response_bytes=max_response_bytes or self.max_response_bytes,
                 )
             except TransportFailure as exc:
-                if read_only and attempt < self.max_retries:
+                if may_retry(attempt + 1):
                     attempt += 1
                     self._sleep(attempt)
                     continue
@@ -393,9 +425,10 @@ class ApiClient:
                 return self.decode(response, read_only)
 
             retry_after = _retry_after(response.headers)
-            if read_only and (status == 429 or status >= 500) and attempt < self.max_retries:
+            if status == 429 or status >= 500:
                 delay = retry_after if retry_after is not None else attempt + 1
-                if delay <= float(setting("INTEGRATIONS_MAX_RETRY_AFTER_SECONDS", 30)):
+                if (may_retry(delay)
+                        and delay <= float(setting("INTEGRATIONS_MAX_RETRY_AFTER_SECONDS", 30))):
                     attempt += 1
                     self._sleep(delay)
                     continue

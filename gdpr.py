@@ -11,9 +11,11 @@ from stapel_core.gdpr import GDPRProvider
 
 def _rows(user_id):
     from .models import SCOPE_USER, IntegrationConnection
+    from .stpl_integrations_access import canonical_scope
 
     return IntegrationConnection.objects.filter(
-        Q(created_by=user_id) | Q(scope_type=SCOPE_USER, scope_id=str(user_id))
+        Q(created_by=user_id)
+        | Q(scope_type=SCOPE_USER, scope_id=canonical_scope(SCOPE_USER, user_id)[1])
     )
 
 

@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import json
 
-from django.db import IntegrityError, transaction
+from django.db import DatabaseError, IntegrityError, transaction
 from django.utils import timezone
+from django.views.decorators.debug import sensitive_variables
 
 from . import stpl_integrations_crypto as crypto
 from .stpl_integrations_access import MANAGE, SET_ACCESS, USE, canonical_scope, get_policy
@@ -119,6 +120,27 @@ def _scope_rows(scope_type: str, scope_id: str, provider: str):
     return rows.filter(provider=provider) if provider else rows
 
 
+def _locked(connection_id) -> IntegrationConnection:
+    """The row as it is now, locked until the transaction ends."""
+    row = IntegrationConnection.objects.select_for_update().filter(pk=connection_id).first()
+    if row is None:
+        raise ConnectionNotFound()
+    return row
+
+
+def _save(row: IntegrationConnection, fields: list) -> None:
+    """Write only *fields*, and never re-create a row deleted meanwhile."""
+    try:
+        with transaction.atomic():
+            row.save(update_fields=[*fields, "updated_at"])
+    except IntegrityError as exc:
+        raise NameTaken("name") from exc
+    except DatabaseError as exc:
+        if IntegrationConnection.objects.filter(pk=row.pk).exists():
+            raise
+        raise ConnectionNotFound() from exc
+
+
 # ── secrets ──────────────────────────────────────────────────────────
 
 
@@ -142,7 +164,10 @@ def _split(provider, values: dict, *, secret: bool) -> dict:
     out = {}
     for name, value in (values or {}).items():
         field = provider.field(name)
-        if field is None or field.read_only or field.secret != secret:
+        if field is None:
+            # A name we do not know is not repeated back.
+            raise InvalidValue("config" if not secret else "secrets")
+        if field.read_only or field.secret != secret:
             raise InvalidValue(name)
         if not isinstance(value, str) or len(value) > field.max_length:
             raise InvalidValue(name)
@@ -172,6 +197,7 @@ def _use_level(value: str) -> str:
 # ── writing ──────────────────────────────────────────────────────────
 
 
+@sensitive_variables()
 def create_connection(user, scope_type: str, scope_id, *, provider: str, name: str,
                       config: dict | None = None, secrets: dict | None = None,
                       use_level: str = "") -> IntegrationConnection:
@@ -198,6 +224,8 @@ def create_connection(user, scope_type: str, scope_id, *, provider: str, name: s
         raise NameTaken("name") from exc
 
 
+@sensitive_variables()
+@transaction.atomic
 def update_connection(user, connection_id, *, name: str | None = None,
                       config: dict | None = None,
                       secrets: dict | None = None) -> IntegrationConnection:
@@ -206,7 +234,8 @@ def update_connection(user, connection_id, *, name: str | None = None,
     Changing a ``rebinds`` field needs every required secret again: a stored
     secret is only ever sent where its owner pointed it when typing it in.
     """
-    row = get_connection(user, connection_id, MANAGE)
+    get_connection(user, connection_id, MANAGE)
+    row = _locked(connection_id)
     spec = _provider(row.provider)
     new_secrets = {k: v for k, v in _split(spec, secrets, secret=True).items() if v}
     changes = _split(spec, config, secret=False)
@@ -239,21 +268,22 @@ def update_connection(user, connection_id, *, name: str | None = None,
             raise InvalidValue("name")
         row.name = name.strip()[:120]
     row.config = cleaned
-    if new_secrets:
+    written = ["name", "config", "last_checked_at", "last_check_ok", "last_check_errors"]
+    # A move drops every secret that was not typed again.
+    if new_secrets or moved:
         row.secrets_encrypted = _write_secrets(cleaned_secrets)
+        written.append("secrets_encrypted")
+    if new_secrets:
         row.created_by = user.pk
-    try:
-        with transaction.atomic():
-            row.save()
-    except IntegrityError as exc:
-        raise NameTaken("name") from exc
+        written.append("created_by")
+    _save(row, written)
     return row
 
 
 def set_use_level(user, connection_id, use_level: str) -> IntegrationConnection:
     row = get_connection(user, connection_id, SET_ACCESS)
     row.use_level = _use_level(use_level)
-    row.save(update_fields=["use_level", "updated_at"])
+    _save(row, ["use_level"])
     return row
 
 
@@ -270,21 +300,29 @@ def open_integration(row: IntegrationConnection):
 
 
 def check_connection(user, connection_id) -> IntegrationConnection:
-    """Ask the provider whether the credential works, and record the answer."""
-    row = get_connection(user, connection_id, MANAGE)
-    spec = _provider(row.provider)
+    """Ask the provider whether the credential works, and record the answer.
+
+    The answer is dropped if the connection changed while the provider was
+    being asked: it describes credentials or an address that are gone.
+    """
+    asked = get_connection(user, connection_id, MANAGE)
+    spec = _provider(asked.provider)
     try:
-        result = spec.check(dict(row.config), read_secrets(row))
+        result = spec.check(dict(asked.config), read_secrets(asked))
         ok, errors, updates = result.ok, result.errors, result.config
     except IntegrationError as exc:
         ok, errors, updates = False, {spec.slug: exc.code}, None
-    row.last_checked_at = timezone.now()
-    row.last_check_ok, row.last_check_errors = ok, errors
-    for name, value in (updates or {}).items():
-        field = spec.field(name)
-        if field is not None and not field.secret:
-            row.config = {**row.config, name: value}
-    row.save(update_fields=["last_checked_at", "last_check_ok", "last_check_errors", "config"])
+    with transaction.atomic():
+        row = _locked(connection_id)
+        if (row.secrets_encrypted, row.config) != (asked.secrets_encrypted, asked.config):
+            return row
+        row.last_checked_at = timezone.now()
+        row.last_check_ok, row.last_check_errors = ok, errors
+        for name, value in (updates or {}).items():
+            field = spec.field(name)
+            if field is not None and not field.secret:
+                row.config = {**row.config, name: value}
+        _save(row, ["last_checked_at", "last_check_ok", "last_check_errors", "config"])
     return row
 
 

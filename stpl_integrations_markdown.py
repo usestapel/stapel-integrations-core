@@ -22,31 +22,67 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
+from .stpl_integrations_net import RejectedError
+
+#: Longer input is refused: a long transcript is a fraction of this.
+MAX_INPUT = 600_000
+#: Deeper quotes and lists are kept as plain text.
+MAX_DEPTH = 12
+
 _ESCAPABLE = "\\`*_{}[]()#+-.!|~>"
 _HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
 _ITEM = re.compile(r"^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$")
 _TASK = re.compile(r"^\[([ xX])\]\s+(.*)$")
-# Only the first word is the language; the rest of the line is ignored.
-_FENCE = re.compile(r"^\s*```\s*([\w+#.-]*)[^`]*$")
+# One pass over the rest of the line: no two parts can match the same text.
+_FENCE = re.compile(r"^\s{0,8}```([^`]*)$")
+_LANGUAGE = re.compile(r"[\w+#.-]*")
 _RULE = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$")
-_TABLE_SEPARATOR = re.compile(r"^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$")
+_BARE_URL = (r"https?://(?:[^\s<>()\[\]\"']|\([^\s<>()\[\]\"']{0,200}\))*"
+             r"(?:[^\s<>()\[\]\"'.,;:!?\\]|\([^\s<>()\[\]\"']{0,200}\))")
+# Every run is bounded and a link label holds no bare bracket, so a line of
+# thousands of openers cannot make the scan quadratic in the line's length.
 _INLINE = re.compile(
     r"(?P<escape>\\[\\`*_{}\[\]()#+\-.!|~>])"
-    r"|(?P<code>`(?P<code_text>[^`]+)`)"
-    r"|(?P<link>\[(?P<link_text>(?:\\.|[^\]\\])+)\]\((?P<href>(?:[^()\s]|\([^()\s]*\))+)\))"
-    r"|(?P<strong>\*\*(?=\S)(?P<strong_text>.+?)(?<=\S)\*\*)"
-    r"|(?P<strike>~~(?=\S)(?P<strike_text>.+?)(?<=\S)~~)"
-    r"|(?P<em>(?<![\w*])\*(?=[^\s*])(?P<em_text>.+?)(?<=[^\s*\\])\*(?![\w*]))"
-    r"|(?P<url>https?://(?:[^\s<>()\[\]\"']|\([^\s<>()\[\]\"']*\))*"
-    r"(?:[^\s<>()\[\]\"'.,;:!?]|\([^\s<>()\[\]\"']*\)))"
+    r"|(?P<code>`(?P<code_text>[^`]{1,1000})`)"
+    r"|(?P<link>\[(?P<link_text>(?:\\.|[^\]\[\\]){1,500})\]"
+    r"\((?P<href>(?:[^()\s]|\([^()\s]{0,200}\)){1,2000})\))"
+    r"|(?P<strong>\*\*(?=\S)(?P<strong_text>.{1,300}?)(?<=\S)\*\*)"
+    r"|(?P<strike>~~(?=\S)(?P<strike_text>.{1,300}?)(?<=\S)~~)"
+    r"|(?P<em>(?<![\w*])\*(?=[^\s*])(?P<em_text>.{1,300}?)(?<=[^\s*\\])\*(?![\w*]))"
+    rf"|(?P<url>{_BARE_URL})"
 )
+_URL_SPLIT = re.compile(f"({_BARE_URL})")
+_NAMES_A_SITE = re.compile(
+    r"^(?:https?://\S+|(?:www\.)?(?:[\w-]+\.)+[a-z]{2,24}(?:[/?#]\S*)?)$", re.IGNORECASE)
+
+
+def _is_table_separator(line: str) -> bool:
+    stripped = line.strip()
+    return "-" in stripped and not stripped.strip("|:- \t")
+
+
+def _host(url: str) -> str:
+    if "://" not in url:
+        url = "https://" + url
+    try:
+        return (urlsplit(url).hostname or "").lower().removeprefix("www.")
+    except ValueError:
+        return ""
+
+
+def misleading(label: str, href: str) -> bool:
+    """True when *label* reads as an address of another site than *href*."""
+    label = label.strip()
+    return bool(_NAMES_A_SITE.match(label)) and _host(label) != _host(href)
 
 
 def escape(text: str) -> str:
-    """Backslash-escape *text* so that every character is literal."""
-    escaped = "".join("\\" + c if c in _ESCAPABLE else c for c in text)
-    # A bare URL stays a link; escaping its punctuation would break it.
-    return escaped
+    """Make *text* literal. Bare web addresses stay links, and stay intact."""
+    pieces = _URL_SPLIT.split(text)
+    return "".join(
+        piece if index % 2 else "".join("\\" + c if c in _ESCAPABLE else c for c in piece)
+        for index, piece in enumerate(pieces)
+    )
 
 
 def safe_href(href: str) -> bool:
@@ -83,7 +119,11 @@ def parse_inline(text: str, marks: tuple = ()) -> list:
             href = match.group("href")
             label = match.group("link_text")
             if safe_href(href):
-                nodes.extend(parse_inline(label, marks + (("link", href),)))
+                inner = parse_inline(label, marks + (("link", href),))
+                if misleading("".join(n[1] for n in inner if n[0] == "text"), href):
+                    # Show where it really goes.
+                    inner = [("text", href, marks + (("link", href),))]
+                nodes.extend(inner)
             else:
                 plain(match.group("link"))
         elif kind == "url":
@@ -100,7 +140,7 @@ def _cells(line: str) -> list:
     return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", stripped)]
 
 
-def _parse_list(lines: list, start: int) -> tuple:
+def _parse_list(lines: list, start: int, level: int = 0) -> tuple:
     """One list starting at ``lines[start]``; deeper items become children."""
     first = _ITEM.match(lines[start])
     indent = len(first.group(1))
@@ -115,8 +155,8 @@ def _parse_list(lines: list, start: int) -> tuple:
         depth = len(match.group(1))
         if depth < indent:
             break
-        if depth > indent:
-            child, index = _parse_list(lines, index)
+        if depth > indent and level < MAX_DEPTH:
+            child, index = _parse_list(lines, index, level + 1)
             items[-1][2].append(child)
             continue
         body = match.group(3)
@@ -130,8 +170,10 @@ def _parse_list(lines: list, start: int) -> tuple:
     return ("list", kind, items), index
 
 
-def parse(markdown: str) -> list:
+def parse(markdown: str, _level: int = 0) -> list:
     """Block nodes of *markdown*."""
+    if len(markdown or "") > MAX_INPUT:
+        raise RejectedError(f"the text is longer than {MAX_INPUT} characters")
     lines = (markdown or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
     blocks: list = []
     paragraph: list = []
@@ -158,7 +200,8 @@ def parse(markdown: str) -> list:
             while index < len(lines) and not lines[index].strip().startswith("```"):
                 code.append(lines[index])
                 index += 1
-            blocks.append(("code", fence.group(1), "\n".join(code)))
+            language = _LANGUAGE.match(fence.group(1).strip()).group(0)
+            blocks.append(("code", language, "\n".join(code)))
             index += 1
             continue
         if not line.strip():
@@ -176,16 +219,16 @@ def parse(markdown: str) -> list:
             blocks.append(("rule",))
             index += 1
             continue
-        if line.startswith(">"):
+        if line.startswith(">") and _level < MAX_DEPTH:
             flush()
             quoted: list = []
             while index < len(lines) and lines[index].startswith(">"):
                 quoted.append(lines[index][1:].removeprefix(" "))
                 index += 1
-            blocks.append(("quote", parse("\n".join(quoted))))
+            blocks.append(("quote", parse("\n".join(quoted), _level + 1)))
             continue
         if (line.lstrip().startswith("|") and index + 1 < len(lines)
-                and _TABLE_SEPARATOR.match(lines[index + 1])):
+                and _is_table_separator(lines[index + 1])):
             flush()
             header = [parse_inline(c) for c in _cells(line)]
             index += 2
